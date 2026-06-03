@@ -1,8 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { listApprovals, resolveApproval } from "@/lib/api";
+import { listApprovals, resolveApproval, api, getEngagementMembers } from "@/lib/api";
 import type { ApprovalItem, ApprovalItemType } from "@/types";
 import { CheckCircle, XCircle, RefreshCw, Clock, Bot } from "lucide-react";
 import { clsx } from "clsx";
@@ -15,6 +15,9 @@ const TYPE_STYLES: Record<ApprovalItemType, string> = {
   LOW_CONF_ANSWER: "bg-amber-100 text-amber-700",
   SCOPE_CHANGE: "bg-orange-100 text-orange-700",
   DEV_SUGGESTION: "bg-indigo-100 text-indigo-700",
+  DEV_QA_SUGGESTION: "bg-indigo-100 text-indigo-700",
+  DEV_QA_COMPLETED: "bg-green-100 text-green-700",
+  DEV_NOMINATION_NEEDED: "bg-amber-100 text-amber-700",
 };
 
 const BackButton = () => {
@@ -78,6 +81,659 @@ function SlaCountdown({ seconds }: { seconds: number }) {
     </div>
   );
 }
+
+interface ApprovalCardProps {
+  item: ApprovalItem;
+  onAction: (
+    id: string,
+    action: "approve" | "reject" | "retry",
+    payload?: Record<string, unknown>,
+  ) => void;
+}
+
+const DevNominationCard = ({ item, onAction }: ApprovalCardProps) => {
+  const router = useRouter()
+  const { id } = useParams<{ id: string }>()
+
+  return (
+    <div style={{
+      border: '2px solid #D97706', borderRadius: '8px',
+      overflow: 'hidden', boxShadow: '3px 3px 0 #D97706', marginBottom: '12px',
+    }}>
+      <div style={{ padding: '12px 16px', background: '#FEF3C7', borderBottom: '2px solid #D97706' }}>
+        <p style={{ fontSize: '13px', fontWeight: 800, color: '#92400E', margin: 0 }}>
+          👥 Add developers before scheduling
+        </p>
+      </div>
+      <div style={{ padding: '16px', background: 'white' }}>
+        <p style={{ fontSize: '13px', color: '#374151', margin: '0 0 14px' }}>
+          {(item.payload_json as any).message}
+        </p>
+        <button
+          onClick={() => router.push(`/dashboard/engagements/${id}/team`)}
+          style={{
+            width: '100%', padding: '10px', fontSize: '13px', fontWeight: 700,
+            background: '#D97706', color: 'white',
+            border: '2px solid #0A0A0A', borderRadius: '6px',
+            boxShadow: '3px 3px 0 #0A0A0A', cursor: 'pointer',
+          }}
+        >
+          → Go to Team tab to add developers
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const DevQASuggestionCard = ({
+  item, onAction
+}: ApprovalCardProps) => {
+  const p = item.payload_json as any
+  const { id } = useParams<{ id: string }>()
+
+  // Fetch live team members of the engagement
+  const { data: members = [] } = useQuery({
+    queryKey: ['members', id],
+    queryFn: () => getEngagementMembers(id).then(r => r.data),
+    staleTime: 30_000,
+  })
+
+  // Dynamic suggested time slots starting from present day
+  const [suggestedSlots, setSuggestedSlots] = useState<any[]>([])
+  const [selectedSlot, setSelectedSlot] = useState<any>(null)
+
+  useEffect(() => {
+    const slots = [];
+    const now = new Date();
+    for (let i = 0; i < 3; i++) {
+      const d = new Date();
+      d.setDate(now.getDate() + i);
+      d.setHours(10, 0, 0, 0); // Default to 10:00 UTC
+      
+      const dayName = d.toLocaleDateString('en-US', { weekday: 'long' });
+      const dayNum = String(d.getDate()).padStart(2, '0');
+      const monthName = d.toLocaleDateString('en-US', { month: 'short' });
+      
+      slots.push({
+        start: d.toISOString(),
+        end: new Date(d.getTime() + 30 * 60000).toISOString(),
+        label: `${dayName} ${dayNum} ${monthName} · 10:00 UTC`
+      });
+    }
+    setSuggestedSlots(slots);
+  }, []);
+
+  // Pre-select the first slot once suggestedSlots are loaded
+  useEffect(() => {
+    if (suggestedSlots.length > 0 && !selectedSlot) {
+      setSelectedSlot(suggestedSlots[0]);
+    }
+  }, [suggestedSlots, selectedSlot]);
+
+  // Sync attendees with live members if empty
+  const [attendees, setAttendees] = useState<any[]>([])
+  const [attendeesInitialized, setAttendeesInitialized] = useState(false)
+
+  useEffect(() => {
+    if (!attendeesInitialized && members.length > 0) {
+      const initial = p.proposed_attendees && p.proposed_attendees.length > 0
+        ? p.proposed_attendees
+        : members.filter(m => m.role === 'INTERNAL_DEV');
+      setAttendees(initial);
+      setAttendeesInitialized(true);
+    }
+  }, [members, p.proposed_attendees, attendeesInitialized]);
+
+  const [agenda, setAgenda] = useState(p.agenda || '')
+  const [duration, setDuration] = useState(p.duration_minutes || 30)
+  const [customSlot, setCustomSlot] = useState('')
+  const [approving, setApproving] = useState(false)
+
+  const handleApprove = async () => {
+    setApproving(true)
+    await onAction(item.id, 'approve', {
+      selected_slot: customSlot
+        ? {
+            start: new Date(customSlot).toISOString(),
+            end: new Date(
+              new Date(customSlot).getTime() + duration * 60000
+            ).toISOString(),
+            label: new Date(customSlot).toLocaleString(),
+          }
+        : selectedSlot,
+      proposed_attendees: attendees,
+      agenda,
+      duration_minutes: duration,
+    })
+    setApproving(false)
+  }
+
+  // Members not yet selected as attendees
+  const availableMembers = members.filter(
+    (m: any) => !attendees.some((a: any) => a.id === m.id)
+  )
+
+  return (
+    <div style={{
+      border: 'var(--border)', borderRadius: '8px',
+      overflow: 'hidden', boxShadow: 'var(--shadow)',
+      marginBottom: '12px', background: 'white',
+    }}>
+      {/* Header */}
+      <div style={{
+        padding: '12px 16px', background: '#FFEFE6',
+        borderBottom: 'var(--border)',
+        display: 'flex', alignItems: 'center', gap: '10px',
+      }}>
+        <span style={{ fontSize: '20px' }}>📅</span>
+        <div style={{ flex: 1 }}>
+          <p style={{
+            fontSize: '13px', fontWeight: 800,
+            color: 'var(--brand-dark)', margin: 0
+          }}>
+            Schedule Dev Q&A — {p.engagement_name}
+          </p>
+          <p style={{
+            fontSize: '11px', color: 'var(--brand)', margin: '2px 0 0'
+          }}>
+            {p.open_questions_count} open question(s) · {attendees.length} dev(s) assigned · {p.slots_source === 'calendar' ? 'Slots from your calendar' : 'Suggested times'}
+          </p>
+        </div>
+        <SlaCountdown seconds={item.sla_remaining_seconds} />
+      </div>
+
+      <div style={{ padding: '16px' }}>
+
+        {/* No devs warning banner */}
+        {p.no_devs_warning && (
+          <div style={{
+            padding: '10px 12px', marginBottom: '14px',
+            background: '#FEF3C7', border: '2px solid #D97706',
+            borderRadius: '6px', display: 'flex', alignItems: 'flex-start', gap: '8px',
+          }}>
+            <span style={{ fontSize: '16px', flexShrink: 0 }}>⚠️</span>
+            <div>
+              <p style={{ fontSize: '12px', fontWeight: 700, color: '#92400E', margin: '0 0 2px' }}>
+                No developers assigned yet
+              </p>
+              <p style={{ fontSize: '11px', color: '#78350F', margin: 0 }}>
+                Please go to the{' '}
+                <a
+                  href={`/dashboard/engagements/${id}/team`}
+                  style={{ color: '#B45309', fontWeight: 700, textDecoration: 'underline' }}
+                >
+                  Team tab
+                </a>
+                {' '}and add at least one developer before approving this call slot.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Open questions preview */}
+        {p.open_questions_preview?.length > 0 && (
+
+          <div style={{
+            padding: '10px 12px', marginBottom: '16px',
+            background: '#FEF9C3', border: '1.5px solid #D97706',
+            borderRadius: '6px',
+          }}>
+            <p style={{ fontSize: '11px', fontWeight: 700, color: '#92400E', margin: '0 0 4px' }}>
+              Bot will raise these questions in the call:
+            </p>
+            {p.open_questions_preview.map((q: string, i: number) => (
+              <p key={i} style={{ fontSize: '11px', color: '#78350F', margin: '2px 0' }}>
+                {i + 1}. {q}
+              </p>
+            ))}
+            {p.open_questions_count > 3 && (
+              <p style={{ fontSize: '11px', color: '#B45309', fontStyle: 'italic', margin: '4px 0 0' }}>
+                +{p.open_questions_count - 3} more...
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Slot selection */}
+        <p style={{ fontSize: '12px', fontWeight: 700, color: '#0A0A0A', margin: '0 0 8px' }}>
+          Select meeting time
+        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' }}>
+          {suggestedSlots.map((slot: any, i: number) => (
+            <button
+              key={i}
+              onClick={() => { setSelectedSlot(slot); setCustomSlot('') }}
+              style={{
+                padding: '10px 14px', textAlign: 'left',
+                border: `2px solid ${!customSlot && selectedSlot?.start === slot.start ? 'var(--brand)' : '#E5E7EB'}`,
+                borderRadius: '6px', cursor: 'pointer',
+                background: !customSlot && selectedSlot?.start === slot.start ? '#FFEFE6' : 'white',
+                fontSize: '13px',
+                fontWeight: !customSlot && selectedSlot?.start === slot.start ? 700 : 400,
+                color: !customSlot && selectedSlot?.start === slot.start ? 'var(--brand-dark)' : '#374151',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              }}
+            >
+              <span>{slot.label}</span>
+              {i === 0 && <span style={{
+                fontSize: '10px', fontWeight: 700,
+                background: '#DCFCE7', color: '#166534',
+                padding: '1px 6px', borderRadius: '10px',
+              }}>Suggested</span>}
+            </button>
+          ))}
+          <div>
+            <p style={{ fontSize: '11px', color: '#6B7280', margin: '6px 0 4px' }}>
+              Or pick a custom time:
+            </p>
+            <input
+              type="datetime-local"
+              value={customSlot}
+              onChange={e => setCustomSlot(e.target.value)}
+              style={{
+                width: '100%', padding: '8px 12px',
+                border: `2px solid ${customSlot ? 'var(--brand)' : '#E5E7EB'}`,
+                borderRadius: '6px', fontSize: '13px',
+                background: customSlot ? '#FFEFE6' : 'white',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Duration */}
+        <p style={{ fontSize: '12px', fontWeight: 700, color: '#0A0A0A', margin: '0 0 6px' }}>
+          Duration
+        </p>
+        <div style={{ display: 'flex', gap: '6px', marginBottom: '16px' }}>
+          {[30, 45, 60].map(d => (
+            <button key={d} onClick={() => setDuration(d)} style={{
+              padding: '6px 16px', fontSize: '12px', fontWeight: 600,
+              border: `2px solid ${duration === d ? 'var(--brand)' : '#E5E7EB'}`,
+              borderRadius: '5px', cursor: 'pointer',
+              background: duration === d ? 'var(--brand)' : 'white',
+              color: duration === d ? 'white' : '#374151',
+            }}>
+              {d} min
+            </button>
+          ))}
+        </div>
+
+        {/* Attendees */}
+        <p style={{ fontSize: '12px', fontWeight: 700, color: '#0A0A0A', margin: '0 0 8px' }}>
+          Attendees
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '16px' }}>
+          {attendees.map((a: any) => (
+            <div key={a.id} style={{
+              display: 'flex', alignItems: 'center', gap: '6px',
+              padding: '5px 8px 5px 10px',
+              background: '#F9FAFB', border: '1.5px solid #E5E7EB',
+              borderRadius: '20px', fontSize: '12px',
+            }}>
+              <div style={{
+                width: '20px', height: '20px', borderRadius: '50%',
+                background: '#FFEFE6', display: 'flex', alignItems: 'center',
+                justifyContent: 'center', fontSize: '10px', fontWeight: 700, color: 'var(--brand)',
+              }}>
+                {a.name?.charAt(0).toUpperCase()}
+              </div>
+              <span>{a.name}</span>
+              <button onClick={() => setAttendees(attendees.filter((x: any) => x.id !== a.id))}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', fontSize: '14px', padding: '0', lineHeight: 1 }}>
+                ×
+              </button>
+            </div>
+          ))}
+          {attendees.length === 0 && (
+            <p style={{ fontSize: '12px', color: '#DC2626', margin: 0 }}>
+              ⚠ No attendees — add developers in the Team tab first
+            </p>
+          )}
+        </div>
+
+        {/* Available team members to add */}
+        {availableMembers.length > 0 && (
+          <div style={{ marginTop: '-8px', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '11px', color: '#6B7280', fontWeight: 600 }}>Add attendee:</span>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {availableMembers.map((m: any) => (
+                <button
+                  key={m.id}
+                  onClick={() => setAttendees([...attendees, m])}
+                  style={{
+                    padding: '3px 10px',
+                    fontSize: '11px',
+                    background: 'white',
+                    border: '1.5px solid var(--brand)',
+                    borderRadius: '12px',
+                    color: 'var(--brand)',
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                  }}
+                >
+                  + {m.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Agenda */}
+        <p style={{ fontSize: '12px', fontWeight: 700, color: '#0A0A0A', margin: '0 0 6px' }}>
+          Agenda (editable)
+        </p>
+        <textarea
+          value={agenda}
+          onChange={e => setAgenda(e.target.value)}
+          rows={5}
+          style={{
+            width: '100%', padding: '10px 12px',
+            border: '2px solid #E5E7EB', borderRadius: '6px',
+            fontSize: '12px', lineHeight: 1.6,
+            resize: 'vertical', fontFamily: 'inherit',
+            marginBottom: '16px',
+          }}
+        />
+
+        {/* Actions */}
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button
+            onClick={handleApprove}
+            disabled={approving || attendees.length === 0}
+            style={{
+              flex: 1, padding: '10px', fontSize: '13px', fontWeight: 700,
+              background: approving || attendees.length === 0 ? 'var(--gray-300)' : 'var(--brand)',
+              color: 'white',
+              border: 'var(--border)', borderRadius: '6px',
+              boxShadow: approving ? 'none' : 'var(--shadow)',
+              cursor: approving || attendees.length === 0 ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {approving ? '⟳ Creating calendar event...' : '✓ Approve — Create Google Calendar Event'}
+          </button>
+          <button
+            onClick={() => onAction(item.id, 'reject', {})}
+            style={{
+              padding: '10px 16px', fontSize: '13px', fontWeight: 700,
+              background: 'white', color: '#6B7280',
+              border: '2px solid #D1D5DB', borderRadius: '6px', cursor: 'pointer',
+            }}
+          >
+            Discard
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const DevQACompletedCard = ({ item, onAction }: ApprovalCardProps) => {
+  const p = item.payload_json as any;
+  const [mom, setMom] = useState(p.mom || "");
+  const [emailDraft, setEmailDraft] = useState(p.client_email_draft || "");
+  const [summary, setSummary] = useState(p.call_summary || "");
+  const [activeTab, setActiveTab] = useState<"summary" | "mom" | "email">(
+    "summary",
+  );
+
+  return (
+    <div
+      style={{
+        border: "2px solid #0A0A0A",
+        borderRadius: "8px",
+        overflow: "hidden",
+        boxShadow: "3px 3px 0 #0A0A0A",
+        marginBottom: "12px",
+      }}
+    >
+      <div
+        style={{
+          padding: "12px 16px",
+          background: "#DCFCE7",
+          borderBottom: "2px solid #0A0A0A",
+          display: "flex",
+          alignItems: "center",
+          gap: "10px",
+        }}
+      >
+        <span style={{ fontSize: "18px" }}>✅</span>
+        <div style={{ flex: 1 }}>
+          <p
+            style={{
+              fontSize: "13px",
+              fontWeight: 800,
+              color: "#166534",
+              margin: 0,
+            }}
+          >
+            Dev Q&amp;A completed — review &amp; send
+          </p>
+          <p style={{ fontSize: "11px", color: "#16A34A", margin: "2px 0 0" }}>
+            {p.answered_count} answered · {p.escalated_count} to send to client
+          </p>
+        </div>
+        <SlaCountdown seconds={item.sla_remaining_seconds} />
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          borderBottom: "2px solid #E5E7EB",
+          background: "#F9FAFB",
+        }}
+      >
+        {(["summary", "mom", "email"] as const).map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            style={{
+              padding: "8px 16px",
+              fontSize: "12px",
+              fontWeight: 600,
+              background: activeTab === tab ? "white" : "transparent",
+              border: "none",
+              borderBottom:
+                activeTab === tab
+                  ? "2px solid #534AB7"
+                  : "2px solid transparent",
+              cursor: "pointer",
+              color: activeTab === tab ? "#534AB7" : "#6B7280",
+            }}
+          >
+            {tab === "summary"
+              ? "Call summary"
+              : tab === "mom"
+                ? "Meeting notes"
+                : "Client email"}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ padding: "16px", background: "white" }}>
+        {activeTab === "summary" && (
+          <div>
+            <p
+              style={{ fontSize: "11px", color: "#6B7280", margin: "0 0 8px" }}
+            >
+              Editable summary — this will be stored in project memory
+            </p>
+            <textarea
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              rows={6}
+              style={{
+                width: "100%",
+                padding: "10px 12px",
+                border: "2px solid #E5E7EB",
+                borderRadius: "6px",
+                fontSize: "12px",
+                lineHeight: 1.6,
+                resize: "vertical",
+                fontFamily: "inherit",
+              }}
+            />
+            {p.escalated_questions?.length > 0 && (
+              <div
+                style={{
+                  marginTop: "12px",
+                  padding: "10px 12px",
+                  background: "#FEF3C7",
+                  border: "1.5px solid #D97706",
+                  borderRadius: "6px",
+                }}
+              >
+                <p
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: "#92400E",
+                    margin: "0 0 6px",
+                  }}
+                >
+                  {p.escalated_questions.length} questions will go to client:
+                </p>
+                {p.escalated_questions.map((q: string, i: number) => (
+                  <p
+                    key={i}
+                    style={{
+                      fontSize: "11px",
+                      color: "#78350F",
+                      margin: "3px 0",
+                    }}
+                  >
+                    {i + 1}. {q}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "mom" && (
+          <div>
+            <p
+              style={{ fontSize: "11px", color: "#6B7280", margin: "0 0 8px" }}
+            >
+              Minutes of meeting — editable
+            </p>
+            <textarea
+              value={mom}
+              onChange={(e) => setMom(e.target.value)}
+              rows={12}
+              style={{
+                width: "100%",
+                padding: "10px 12px",
+                border: "2px solid #E5E7EB",
+                borderRadius: "6px",
+                fontSize: "11px",
+                lineHeight: 1.7,
+                resize: "vertical",
+                fontFamily: "var(--font-mono)",
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "email" && (
+          <div>
+            <p
+              style={{ fontSize: "11px", color: "#6B7280", margin: "0 0 8px" }}
+            >
+              Draft email to client — edit before sending
+            </p>
+            {p.escalated_count === 0 ? (
+              <div
+                style={{
+                  padding: "20px",
+                  textAlign: "center",
+                  border: "2px dashed #E5E7EB",
+                  borderRadius: "6px",
+                  color: "#9CA3AF",
+                  fontSize: "12px",
+                }}
+              >
+                All questions were resolved internally. No client email needed.
+              </div>
+            ) : (
+              <textarea
+                value={emailDraft}
+                onChange={(e) => setEmailDraft(e.target.value)}
+                rows={14}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  border: "2px solid #E5E7EB",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                  lineHeight: 1.7,
+                  resize: "vertical",
+                  fontFamily: "inherit",
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        <div style={{ display: "flex", gap: "8px", marginTop: "16px" }}>
+          <button
+            onClick={() =>
+              onAction(item.id, "approve", {
+                mom,
+                call_summary: summary,
+                client_email_draft: emailDraft,
+              })
+            }
+            style={{
+              flex: 1,
+              padding: "10px",
+              fontSize: "13px",
+              fontWeight: 700,
+              background: "#166534",
+              color: "white",
+              border: "2px solid #0A0A0A",
+              borderRadius: "6px",
+              boxShadow: "3px 3px 0 #0A0A0A",
+              cursor: "pointer",
+            }}
+          >
+            ✓ Approve — save to memory
+            {p.escalated_count > 0 ? " & send email" : ""}
+          </button>
+          <button
+            onClick={() => onAction(item.id, "retry", {})}
+            style={{
+              padding: "10px 14px",
+              fontSize: "13px",
+              fontWeight: 700,
+              background: "white",
+              color: "#534AB7",
+              border: "2px solid #534AB7",
+              borderRadius: "6px",
+              cursor: "pointer",
+            }}
+          >
+            ↻ Regenerate
+          </button>
+          <button
+            onClick={() => onAction(item.id, "reject", {})}
+            style={{
+              padding: "10px 14px",
+              fontSize: "13px",
+              fontWeight: 700,
+              background: "white",
+              color: "#DC2626",
+              border: "2px solid #DC2626",
+              borderRadius: "6px",
+              cursor: "pointer",
+            }}
+          >
+            Discard
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 function ApprovalCard({ item }: { item: ApprovalItem }) {
   const [loading, setLoading] = useState<string | null>(null);
@@ -285,11 +941,47 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
 export default function ApprovalsPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
+  const qc = useQueryClient();
+  const [successMessage, setSuccessMessage] = useState('');
+
   const { data: items, isLoading } = useQuery({
     queryKey: ["approvals", id],
     queryFn: () => listApprovals(id).then((r) => r.data),
     refetchInterval: 10_000,
   });
+
+  const handleAction = async (
+    itemId: string,
+    action: 'approve' | 'reject' | 'retry',
+    payloadOverride?: Record<string, unknown>
+  ) => {
+    try {
+      await api.patch(`/approvals/${itemId}`, {
+        action,
+        payload_override: payloadOverride || {},
+        note: '',
+      })
+
+      // Invalidate all related queries
+      qc.invalidateQueries({ queryKey: ['approvals', id] })
+      qc.invalidateQueries({ queryKey: ['engagement', id] })
+      qc.invalidateQueries({ queryKey: ['calls', id] })
+
+      // Show contextual success message
+      if (action === 'approve') {
+        setSuccessMessage(
+          '✓ Approved — Google Calendar event is being created. Check your calendar in ~30 seconds.'
+        )
+        setTimeout(() => setSuccessMessage(''), 10000)
+      }
+
+    } catch (err: any) {
+      alert(
+        'Action failed: ' +
+        (err.response?.data?.detail || err.message)
+      )
+    }
+  }
 
   if (isLoading) {
     return (
@@ -348,6 +1040,30 @@ export default function ApprovalsPage() {
         </p>
       </div>
 
+      {successMessage && (
+        <div style={{
+          padding: '12px 16px', marginBottom: '16px',
+          background: '#DCFCE7',
+          border: '2px solid #16A34A', borderRadius: '6px',
+          boxShadow: '3px 3px 0 #16A34A',
+          fontSize: '13px', fontWeight: 600, color: '#166534',
+          display: 'flex', alignItems: 'center',
+          justifyContent: 'space-between',
+        }}>
+          <span>{successMessage}</span>
+          <button
+            onClick={() => setSuccessMessage('')}
+            style={{
+              background: 'none', border: 'none',
+              cursor: 'pointer', color: '#16A34A',
+              fontSize: '16px', padding: '0',
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {!pendingItems.length ? (
         <div className="text-center py-20 text-gray-400 bg-white rounded-xl border border-gray-100">
           <CheckCircle
@@ -361,9 +1077,33 @@ export default function ApprovalsPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          {pendingItems.map((item) => (
-            <ApprovalCard key={item.id} item={item} />
-          ))}
+          {pendingItems.map((item) => {
+            if (item.item_type === "DEV_NOMINATION_NEEDED")
+              return (
+                <DevNominationCard
+                  key={item.id}
+                  item={item}
+                  onAction={handleAction}
+                />
+              );
+            if (item.item_type === "DEV_QA_SUGGESTION")
+              return (
+                <DevQASuggestionCard
+                  key={item.id}
+                  item={item}
+                  onAction={handleAction}
+                />
+              );
+            if (item.item_type === "DEV_QA_COMPLETED")
+              return (
+                <DevQACompletedCard
+                  key={item.id}
+                  item={item}
+                  onAction={handleAction}
+                />
+              );
+            return <ApprovalCard key={item.id} item={item} />;
+          })}
         </div>
       )}
     </div>

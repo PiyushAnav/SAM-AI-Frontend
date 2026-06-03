@@ -1,7 +1,7 @@
 "use client";
 import { useParams, useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { getMemory, getMemoryTimeline } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getMemory, getMemoryTimeline, api } from "@/lib/api";
 import type { MemoryResponse, MemoryTimelineResponse } from "@/types";
 
 const CALL_TYPE_CONFIG: Record<
@@ -19,6 +19,7 @@ const CALL_TYPE_CONFIG: Record<
 export default function MemoryPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const { data: memory } = useQuery<MemoryResponse>({
     queryKey: ["memory", id],
@@ -73,10 +74,32 @@ export default function MemoryPage() {
           <span style={{ fontSize: "13px", fontWeight: 700, color: "white" }}>
             What SprintVoice knows about this project
           </span>
+          <button
+            onClick={async () => {
+              await api.post(`/engagements/${id}/memory/refresh`);
+              setTimeout(() => {
+                queryClient.invalidateQueries({ queryKey: ["memory", id] });
+                queryClient.invalidateQueries({ queryKey: ["timeline", id] });
+              }, 3000);
+            }}
+            style={{
+              marginLeft: "auto",
+              fontSize: "12px",
+              fontWeight: 600,
+              padding: "4px 12px",
+              background: "white",
+              color: "var(--brand)",
+              border: "1.5px solid var(--brand)",
+              borderRadius: "5px",
+              cursor: "pointer",
+            }}
+          >
+            ↻ Refresh
+          </button>
           {memory?.token_count && memory.token_count > 0 ? (
             <span
               style={{
-                marginLeft: "auto",
+                marginLeft: "8px",
                 fontSize: "10px",
                 fontWeight: 600,
                 background: "var(--brand-dark)",

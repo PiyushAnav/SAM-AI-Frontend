@@ -16,6 +16,8 @@ const STATUS_COLORS: Record<
   AWAITING_KICKOFF: { bg: "#EDE9FE", color: "#5B21B6", border: "#7C3AED" },
   IN_PROGRESS: { bg: "#CFFAFE", color: "#155E75", border: "#0891B2" },
   CANCELLED: { bg: "#F3F4F6", color: "#6B7280", border: "#9CA3AF" },
+  DEV_QA_SCHEDULED: { bg: "#DCFCE7", color: "#166534", border: "#16A34A" },
+  DEV_QA_DONE: { bg: "#DCFCE7", color: "#166534", border: "#16A34A" },
 };
 
 const StatusBadge = ({ status }: { status: string }) => {

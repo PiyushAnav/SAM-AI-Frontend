@@ -104,7 +104,6 @@ export const getUsers = listUsers;
 export const inviteUser = (data: { email: string; name: string }) =>
   api.post<DirectoryUser>("/users/invite", data);
 
-
 // Memory
 export const getMemory = (engagementId: string, search?: string) =>
   api.get<MemoryResponse>(`/engagements/${engagementId}/memory`, {
@@ -122,13 +121,18 @@ export const listApprovals = (engagementId?: string) =>
     params: engagementId ? { engagement_id: engagementId } : {},
   });
 
-export const getApprovals = (engagementId: string) => listApprovals(engagementId);
+export const getApprovals = (engagementId: string) =>
+  listApprovals(engagementId);
 
 export const resolveApproval = (
   itemId: string,
   action: "approve" | "reject" | "retry",
-  note?: string,
-) => api.patch(`/approvals/${itemId}`, { action, note });
+  payload?: Record<string, unknown> | string,
+) =>
+  api.patch(`/approvals/${itemId}`, {
+    action,
+    ...(typeof payload === "string" ? { note: payload } : payload),
+  });
 
 // Engagement actions
 export const deleteEngagement = (id: string) =>
@@ -166,3 +170,9 @@ export const scheduleDevQACall = (
     `/engagements/${engId}/schedule-dev-qa`,
     data,
   );
+
+export const leaveDevQABot = (engId: string, sessionId: string) =>
+  api.post(`/engagements/${engId}/calls/${sessionId}/leave-bot`);
+
+export const getRecallBotStatus = (engId: string, sessionId: string) =>
+  api.get(`/engagements/${engId}/calls/${sessionId}/bot-status`);

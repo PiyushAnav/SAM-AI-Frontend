@@ -19,7 +19,9 @@ export type EngagementStatus =
   | "KICKOFF_COMPLETE"
   | "JIRA_READY"
   | "ACTIVE"
-  | "COMPLETE";
+  | "COMPLETE"
+  | "DEV_QA_SCHEDULED"
+  | "DEV_QA_DONE";
 
 export type DocumentFormat = "pdf" | "docx" | "gdoc" | "confluence" | "text";
 export type DocumentStatus =
@@ -127,7 +129,10 @@ export type ApprovalItemType =
   | "CLIENT_UPDATE"
   | "LOW_CONF_ANSWER"
   | "SCOPE_CHANGE"
-  | "DEV_SUGGESTION";
+  | "DEV_SUGGESTION"
+  | "DEV_QA_SUGGESTION"
+  | "DEV_QA_COMPLETED"
+  | "DEV_NOMINATION_NEEDED";
 
 export interface ApprovalItem {
   id: string;
